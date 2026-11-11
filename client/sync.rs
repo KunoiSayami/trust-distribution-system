@@ -192,8 +192,10 @@ impl TdsClient {
         let timestamp = chrono::Utc::now().timestamp_millis();
         let nonce = BASE64.encode(rand::random::<[u8; 16]>());
 
+        // The server verifies against the X-Timestamp value, so the signature
+        // must be bound to that same timestamp, not a second clock reading.
         let payload = format!("{}\n{}\n{}", self.client_id, timestamp, nonce);
-        let (signature, _) = encryption::sign(&self.signing_key, payload.as_bytes())?;
+        let signature = encryption::sign_at(&self.signing_key, payload.as_bytes(), timestamp);
 
         Ok(vec![
             ("X-Client-Id".to_string(), self.client_id.clone()),
@@ -698,4 +700,42 @@ pub fn binaries_to_download(
         })
         .cloned()
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Regression: the signature used to be bound to a second clock reading,
+    /// so it failed whenever that fell in a later millisecond than the
+    /// X-Timestamp header. Verify many headers exactly as the server does.
+    #[test]
+    fn auth_headers_always_verify_against_their_timestamp() {
+        let keys = encryption::generate_keypair();
+        let verifying_key = keys.verifying_key.clone();
+        let client = TdsClient::new(
+            "https://tds.invalid".into(),
+            "client-a".into(),
+            keys.signing_key.unwrap(),
+            verifying_key.clone(),
+            keys.x25519_identity.unwrap(),
+        )
+        .unwrap();
+
+        for _ in 0..500 {
+            let headers: HashMap<_, _> = client.auth_headers().unwrap().into_iter().collect();
+            let timestamp: i64 = headers["X-Timestamp"].parse().unwrap();
+            let payload = format!(
+                "{}\n{}\n{}",
+                headers["X-Client-Id"], timestamp, headers["X-Nonce"]
+            );
+            let signature = BASE64
+                .decode(headers["Authorization"].strip_prefix("Age-Auth ").unwrap())
+                .unwrap();
+            assert!(
+                encryption::verify(&verifying_key, payload.as_bytes(), &signature, timestamp)
+                    .unwrap()
+            );
+        }
+    }
 }

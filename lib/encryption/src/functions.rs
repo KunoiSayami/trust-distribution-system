@@ -20,12 +20,19 @@ pub fn generate_keypair() -> KeyStore {
     KeyStore::new(signing_key, x25519_identity)
 }
 
-/// Sign content with Ed25519 key
-/// Returns (signature, timestamp)
+/// Sign content with Ed25519 key, bound to the current time.
+/// Returns (signature, timestamp); the verifier needs that exact timestamp.
 pub fn sign(key: &SigningKey, content: &[u8]) -> anyhow::Result<(Vec<u8>, i64)> {
-    let now = chrono::Utc::now();
-    let timestamp = now.timestamp_millis();
+    let timestamp = chrono::Utc::now().timestamp_millis();
+    Ok((sign_at(key, content, timestamp), timestamp))
+}
 
+/// Sign content with Ed25519 key, bound to `timestamp` (Unix milliseconds).
+///
+/// Use this when the timestamp also travels elsewhere (e.g. in a header or
+/// inside `content`): signing with a second clock reading would fail
+/// verification whenever the two readings fall in different milliseconds.
+pub fn sign_at(key: &SigningKey, content: &[u8], timestamp: i64) -> Vec<u8> {
     let digest = {
         let mut hasher = Sha256::new();
         hasher.update(content);
@@ -33,8 +40,7 @@ pub fn sign(key: &SigningKey, content: &[u8]) -> anyhow::Result<(Vec<u8>, i64)> 
         hasher.finalize()
     };
 
-    let signature = key.inner().sign(&digest);
-    Ok((signature.to_bytes().to_vec(), timestamp))
+    key.inner().sign(&digest).to_bytes().to_vec()
 }
 
 /// Sign content using KeyStore (convenience function)
@@ -286,6 +292,18 @@ mod test {
 
         assert!(verify(&ks.verifying_key, CONTENT, &signature, timestamp).unwrap());
         assert!(!verify(&ks.verifying_key, b"wrong", &signature, timestamp).unwrap());
+        assert!(!verify(&ks.verifying_key, CONTENT, &signature, timestamp + 1).unwrap());
+    }
+
+    #[test]
+    fn test_sign_at_uses_given_timestamp() {
+        let ks = generate_keypair();
+        let signing_key = ks.signing_key.as_ref().unwrap();
+        let timestamp = 1_700_000_000_123;
+
+        let signature = sign_at(signing_key, CONTENT, timestamp);
+
+        assert!(verify(&ks.verifying_key, CONTENT, &signature, timestamp).unwrap());
         assert!(!verify(&ks.verifying_key, CONTENT, &signature, timestamp + 1).unwrap());
     }
 
