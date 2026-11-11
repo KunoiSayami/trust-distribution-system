@@ -121,11 +121,12 @@ async fn download_with_retry(
     state: &mut SyncState,
     state_path: &std::path::Path,
     output_path: &std::path::Path,
+    file_mode: Option<u32>,
 ) -> anyhow::Result<Vec<u8>> {
     let mut last_err = anyhow::anyhow!("no attempts made");
     for attempt in 1..=DOWNLOAD_MAX_ATTEMPTS {
         match client
-            .download_file_resumable(path, state, state_path, output_path)
+            .download_file_resumable(path, state, state_path, output_path, file_mode)
             .await
         {
             Ok(content) => return Ok(content),
@@ -198,6 +199,10 @@ async fn sync_once(
             state,
             &config.client.state_file,
             &output_path,
+            config
+                .subscriptions
+                .get(&file.group)
+                .and_then(|sub| sub.file_mode),
         )
         .await;
 
@@ -243,6 +248,7 @@ async fn sync_once(
             state,
             &config.client.state_file,
             output_path,
+            None,
         )
         .await;
 

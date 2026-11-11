@@ -20,7 +20,24 @@ impl ClientConfig {
     pub fn load(path: &std::path::Path) -> anyhow::Result<Self> {
         let content = std::fs::read_to_string(path)?;
         let config: ClientConfig = toml::from_str(&content)?;
+        config.validate()?;
         Ok(config)
+    }
+
+    fn validate(&self) -> anyhow::Result<()> {
+        for (name, sub) in &self.subscriptions {
+            if let Some(mode) = sub.file_mode
+                && mode > 0o777
+            {
+                // Also catches decimal slips: 600, 640, 644 and 755 all
+                // exceed 0o777.
+                anyhow::bail!(
+                    "subscriptions.{name}.file_mode {mode:#o} is not a plain permission mode \
+                     (write it as an octal literal, e.g. 0o600)"
+                );
+            }
+        }
+        Ok(())
     }
 }
 
@@ -58,6 +75,10 @@ pub struct Subscription {
     pub preserve_structure: bool,
     #[serde(default)]
     pub rename: HashMap<String, String>,
+    /// Permission bits for written files, e.g. `0o600` for private keys
+    /// (Unix only, at most `0o777`). Unset: the process umask decides.
+    #[serde(default)]
+    pub file_mode: Option<u32>,
 }
 
 fn default_true() -> bool {
@@ -243,5 +264,44 @@ web-servers = ["reload-nginx", {command = "/usr/bin/notify-send", args = ["done"
         assert_eq!(resolved.len(), 2);
         assert_eq!(resolved[0].command, "/usr/bin/systemctl");
         assert_eq!(resolved[1].command, "/usr/bin/notify-send");
+    }
+
+    fn config_with_subscription(extra: &str) -> String {
+        format!(
+            r#"
+version = 1
+
+[client]
+id = "client-alpha"
+server_url = "https://server:8443"
+
+[client.keys]
+x25519_identity_path = "/etc/tds/client.x25519"
+signing_key_path = "/etc/tds/client_signing.key"
+server_verify_key = "base64key"
+
+[subscriptions.certs]
+output_directory = "/etc/nginx/cert/example.com"
+{extra}
+"#
+        )
+    }
+
+    #[test]
+    fn test_file_mode() {
+        let config: ClientConfig =
+            toml::from_str(&config_with_subscription("file_mode = 0o600")).unwrap();
+        assert_eq!(config.subscriptions["certs"].file_mode, Some(0o600));
+        config.validate().unwrap();
+
+        let config: ClientConfig = toml::from_str(&config_with_subscription("")).unwrap();
+        assert_eq!(config.subscriptions["certs"].file_mode, None);
+
+        // Decimal slips and special bits are rejected.
+        for bad in ["600", "644", "0o4755", "0o10000"] {
+            let config: ClientConfig =
+                toml::from_str(&config_with_subscription(&format!("file_mode = {bad}"))).unwrap();
+            assert!(config.validate().is_err(), "{bad}");
+        }
     }
 }

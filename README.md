@@ -132,6 +132,9 @@ server_verify_key = "base64_ed25519_pubkey"
 [subscriptions.production]
 output_directory = "/opt/app/certs"
 preserve_structure = true
+# Permission bits for written files (Unix, octal, at most 0o777). Set this for
+# groups containing private keys; unset, the process umask decides (often 0644).
+file_mode = 0o600
 
 [subscriptions.production.rename]
 "ca.pem" = "root-ca.pem"

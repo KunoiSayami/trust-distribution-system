@@ -378,6 +378,7 @@ impl TdsClient {
         state: &mut SyncState,
         state_path: &std::path::Path,
         output_path: &std::path::Path,
+        file_mode: Option<u32>,
     ) -> anyhow::Result<Vec<u8>> {
         let manifest = self.fetch_chunk_manifest(path).await?;
 
@@ -418,6 +419,12 @@ impl TdsClient {
                 .open(&tmp_path)?;
             let total_size = manifest.chunk_count as u64 * encryption::CHUNK_SIZE as u64;
             file.set_len(total_size)?;
+        }
+
+        // Restrict the temp file before any plaintext lands in it; the final
+        // rename keeps the mode.
+        if let Some(mode) = file_mode {
+            set_mode(&tmp_path, mode)?;
         }
 
         // Download missing chunks
@@ -596,6 +603,19 @@ impl TdsClient {
     }
 }
 
+/// Sets a file's permission bits (Unix only; ignored elsewhere).
+fn set_mode(path: &std::path::Path, mode: u32) -> anyhow::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+            .with_context(|| format!("setting mode {mode:o} on {}", path.display()))?;
+    }
+    #[cfg(not(unix))]
+    let _ = (path, mode);
+    Ok(())
+}
+
 /// Determine which files need to be downloaded
 pub fn files_to_download(
     manifest: &ManifestResponse,
@@ -737,5 +757,19 @@ mod tests {
                     .unwrap()
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn set_mode_sets_exact_bits() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("tds-mode-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("key.pem");
+        std::fs::write(&path, b"secret").unwrap();
+        set_mode(&path, 0o600).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o7777;
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(mode, 0o600);
     }
 }
